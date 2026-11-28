@@ -7,13 +7,15 @@
  * Configuration comes from the constructor or environment variables:
  *   ST_URL      (default: http://127.0.0.1:8000)
  *   ST_USER     (optional, HTTP Basic Auth user)
- *   ST_PASSWORD (optional, HTTP Basic Auth password)
+ *   ST_PASSWORD (optional, HTTP Basic Auth password; also the account password)
+ *   ST_LOGIN_HANDLE (optional, user handle for account-mode login, e.g. default-user)
  */
 export class STClient {
   constructor({ baseUrl, user, password } = {}) {
     this.baseUrl = (baseUrl ?? process.env.ST_URL ?? 'http://127.0.0.1:8000').replace(/\/+$/, '');
     this.user = user ?? process.env.ST_USER ?? '';
     this.password = password ?? process.env.ST_PASSWORD ?? '';
+    this.loginHandle = process.env.ST_LOGIN_HANDLE ?? '';
     this.csrfToken = null;
     this.cookies = new Map();
   }
@@ -50,6 +52,24 @@ export class STClient {
     }
     const data = await res.json();
     this.csrfToken = data.token;
+    if (this.loginHandle) await this.#login();
+  }
+
+  /** Account-mode login (enableUserAccounts): trades handle+password for a session cookie. */
+  async #login() {
+    const res = await fetch(`${this.baseUrl}/api/users/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CSRF-Token': this.csrfToken,
+        ...this.#cookieHeader(),
+      },
+      body: JSON.stringify({ handle: this.loginHandle, password: this.password }),
+    });
+    this.#storeCookies(res);
+    if (!res.ok) {
+      throw new Error(`Login as "${this.loginHandle}" failed: HTTP ${res.status}. Check ST_LOGIN_HANDLE/ST_PASSWORD.`);
+    }
   }
 
   async #request(method, path, body, retry = true) {

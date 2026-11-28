@@ -17,7 +17,7 @@ import { Bridge } from './bridge.js';
 const st = new STClient();
 const bridge = new Bridge();
 
-const server = new McpServer({ name: 'tavern-tanuki', version: '0.3.0' });
+const server = new McpServer({ name: 'tavern-tanuki', version: '0.3.1' });
 
 /** Wrap a handler: JSON-stringify results, surface errors as tool errors. */
 function tool(name, description, inputSchema, handler) {
@@ -30,6 +30,60 @@ function tool(name, description, inputSchema, handler) {
       return { content: [{ type: 'text', text: `Error: ${e.message}` }], isError: true };
     }
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Page-cache safety                                                   */
+/* ------------------------------------------------------------------ */
+// An open tavern page keeps every worldbook and character it has loaded in
+// memory, builds prompts from that copy, and writes the WHOLE object back on
+// its next save. A file-only edit is therefore invisible to generation and
+// gets silently reverted the next time the user touches that book or card in
+// the browser. When the connector is online, worldbook reads/writes go through
+// the page's own loadWorldInfo/saveWorldInfo (cache and file stay in sync) and
+// character edits are followed by a page refresh of that card.
+
+const STALE_BOOK_HINT =
+  'Saved to disk only: the tavern connector is offline (or an old version). If SillyTavern is open in a browser, ' +
+  'reload that page (F5) now, otherwise its cached copy of this worldbook keeps being used and will ' +
+  'overwrite this change on its next save. Enable the 小狸连接器 script to make this automatic.';
+const STALE_CARD_HINT =
+  'Saved to disk only: the tavern connector is offline (or an old version). If this character is open in SillyTavern, ' +
+  'reload the page (F5) before chatting or editing it there, otherwise the page keeps using the old fields ' +
+  'and its editor will write them back. Enable the 小狸连接器 script to make this automatic.';
+
+/** Run a command on the page. Returns undefined when the connector is offline or too old to know it. */
+async function onPage(cmd, args) {
+  if (!bridge.connected) return undefined;
+  try {
+    return { value: await bridge.call(cmd, args) };
+  } catch (e) {
+    if (String(e.message).startsWith('未知指令')) return undefined;
+    throw e;
+  }
+}
+
+/** Load a worldbook as the page sees it (cache included); falls back to the file. */
+async function loadBook(name) {
+  const r = await onPage('wb_load', { name });
+  if (r) return r.value ?? { entries: {} };
+  try {
+    return (await st.post('/api/worldinfo/get', { name })) ?? { entries: {} };
+  } catch {
+    return { entries: {} };
+  }
+}
+
+/** Save a whole worldbook (all top-level fields kept). Returns { warning } when the page could not be updated. */
+async function saveBook(name, book) {
+  if (await onPage('wb_save', { name, data: book })) return {};
+  await st.post('/api/worldinfo/edit', { name, data: book });
+  return { warning: STALE_BOOK_HINT };
+}
+
+/** After a character file edit, make the page reload that card. */
+async function refreshCard(avatar) {
+  return (await onPage('char_refresh', { avatar })) ? {} : { warning: STALE_CARD_HINT };
 }
 
 /* ------------------------------------------------------------------ */
@@ -131,7 +185,7 @@ tool(
       field,
       value,
     });
-    return { ok: true, field, length: value.length };
+    return { ok: true, field, length: value.length, ...(await refreshCard(avatar_url)) };
   },
 );
 
@@ -144,7 +198,7 @@ tool(
   },
   async ({ avatar_url, edits }) => {
     await st.post('/api/characters/merge-attributes', { avatar: avatar_url, ...edits });
-    return { ok: true, merged_keys: Object.keys(edits) };
+    return { ok: true, merged_keys: Object.keys(edits), ...(await refreshCard(avatar_url)) };
   },
 );
 
@@ -189,7 +243,7 @@ tool(
     uids: z.array(z.number()).optional().describe('Return only these entries (always with full content)'),
   },
   async ({ name, mode = 'summary', uids }) => {
-    const wb = await st.post('/api/worldinfo/get', { name });
+    const wb = await loadBook(name);
     const entries = Object.values(wb.entries ?? {});
     if (uids?.length) {
       return { name, entries: entries.filter((e) => uids.includes(e.uid)) };
@@ -220,13 +274,8 @@ tool(
     entry: z.record(z.any()).describe('Entry fields to set/merge'),
   },
   async ({ name, uid, entry }) => {
-    let wb;
-    try {
-      wb = await st.post('/api/worldinfo/get', { name });
-    } catch {
-      wb = { entries: {} };
-    }
-    const entries = wb.entries ?? {};
+    const wb = await loadBook(name);
+    const entries = (wb.entries ??= {});
     let target = uid;
     let created = false;
     if (target === undefined || !entries[target]) {
@@ -236,8 +285,7 @@ tool(
       created = true;
     }
     entries[target] = { ...entries[target], ...entry, uid: target };
-    await st.post('/api/worldinfo/edit', { name, data: { entries } });
-    return { ok: true, uid: target, created };
+    return { ok: true, uid: target, created, ...(await saveBook(name, wb)) };
   },
 );
 
@@ -249,12 +297,12 @@ tool(
     uid: z.number().describe('Entry uid to delete'),
   },
   async ({ name, uid }) => {
-    const wb = await st.post('/api/worldinfo/get', { name });
+    const wb = await loadBook(name);
     const entries = wb.entries ?? {};
     if (!entries[uid]) throw new Error(`Entry uid ${uid} not found in "${name}"`);
     delete entries[uid];
-    await st.post('/api/worldinfo/edit', { name, data: { entries } });
-    return { ok: true, deleted_uid: uid, remaining: Object.keys(entries).length };
+    const saved = await saveBook(name, wb);
+    return { ok: true, deleted_uid: uid, remaining: Object.keys(entries).length, ...saved };
   },
 );
 
@@ -267,8 +315,15 @@ tool(
   },
   async ({ name, confirm }) => {
     if (!confirm) throw new Error('Set confirm:true to delete the whole worldbook.');
+    // Through the page so its cache, book list and bindings drop the book too;
+    // a file-only delete lets the page keep using it and re-create it on save.
+    const r = await onPage('wb_delete', { name });
+    if (r) {
+      if (!r.value?.deleted) throw new Error(`Worldbook "${name}" not found (or the page could not delete it).`);
+      return { ok: true, deleted: name };
+    }
     await st.post('/api/worldinfo/delete', { name });
-    return { ok: true, deleted: name };
+    return { ok: true, deleted: name, warning: STALE_BOOK_HINT };
   },
 );
 

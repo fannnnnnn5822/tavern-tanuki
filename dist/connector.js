@@ -1,5 +1,5 @@
 // ============================================================
-// 小狸连接器 v0.3.0
+// 小狸连接器 v0.3.1
 // 让 AI 编程助手（Claude Code 等）通过 tavern-tanuki MCP 服务器
 // 在酒馆里替你跑堂：代发消息、触发回复、切预设、切模型。
 //
@@ -86,9 +86,50 @@
     } catch (e) { console.warn('[小狸] 提示词捕获失败', e); }
   });
 
+  // ---------- 世界书 / 角色卡：走页面自己的读写 ----------
+  // 页面会缓存读过的世界书和角色卡，生成时用的是这份缓存，下次保存还会整本写回。
+  // 小狸如果只改文件，页面里的旧副本既不认新内容，又会把改动盖掉。
+  // 所以世界书的读和写都交给页面的 loadWorldInfo / saveWorldInfo，角色卡改完让页面重读。
+  // 酒馆助手里的 SillyTavern 本身就是 getContext() 的结果（每次取都是新的）。
+  const ctx = () => (typeof SillyTavern.getContext === 'function' ? SillyTavern.getContext() : SillyTavern);
+  // 酒馆或酒馆助手太旧、缺接口时报「未知指令」，服务器会退回只写文件并提醒刷新页面
+  const need = (cmd, c, fns) => {
+    const miss = fns.filter((f) => typeof c[f] !== 'function');
+    if (miss.length) throw new Error(`未知指令: ${cmd}（这个酒馆版本缺 ${miss.join(', ')}）`);
+    return c;
+  };
+  const WB_FNS = ['loadWorldInfo', 'saveWorldInfo', 'getWorldInfoNames', 'updateWorldInfoList', 'reloadWorldInfoEditor'];
+
   // ---------- 指令处理 ----------
 
   const handlers = {
+    async wb_load({ name }) {
+      return (await need('wb_load', ctx(), WB_FNS).loadWorldInfo(name)) ?? null;
+    },
+
+    async wb_save({ name, data }) {
+      const c = need('wb_save', ctx(), WB_FNS);
+      await c.saveWorldInfo(name, data, true);
+      if (!c.getWorldInfoNames().includes(name)) await c.updateWorldInfoList();
+      c.reloadWorldInfoEditor(name); // 编辑器正开着这本就当场刷新
+      return { saved: true };
+    },
+
+    async wb_delete({ name }) {
+      // 酒馆助手的 deleteWorldbook 会一并清缓存、刷新列表、解除角色卡/人设/全局的绑定
+      if (typeof deleteWorldbook !== 'function') throw new Error('未知指令: wb_delete（酒馆助手版本太旧）');
+      return { deleted: await deleteWorldbook(name) };
+    },
+
+    async char_refresh({ avatar }) {
+      const c = need('char_refresh', ctx(), ['getOneCharacter', 'selectCharacterById']);
+      await c.getOneCharacter(avatar);
+      const current = !c.groupId && c.characters[c.characterId]?.avatar === avatar;
+      // 正开着的这张：重填角色编辑面板，不然面板里的旧字段下次自动保存会写回去
+      if (current) await c.selectCharacterById(c.characterId, { switchMenu: false });
+      return { refreshed: true, current };
+    },
+
     async status() {
       const char = await triggerSlash('/pass {{char}}');
       const user = await triggerSlash('/pass {{user}}');
@@ -195,7 +236,7 @@
         toastr.success('已连接 AI 编程助手', '酒馆小狸');
         announced = true;
       }
-      ws.send(JSON.stringify({ type: 'hello', agent: 'tanuki-connector', version: '0.3.0' }));
+      ws.send(JSON.stringify({ type: 'hello', agent: 'tanuki-connector', version: '0.3.1' }));
     };
 
     ws.onmessage = async (ev) => {

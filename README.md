@@ -9,9 +9,9 @@ An MCP server that lets coding agents manage **and play** a running SillyTavern 
 | 部件 | 装在哪 | 作用 |
 |---|---|---|
 | **MCP 服务器**（本仓库） | AI 编程助手侧（如 Claude Code 的 `.mcp.json`） | 读写卡/世界书/聊天，全走酒馆 HTTP API |
-| **小狸连接器**（`tavern-script/酒馆小狸连接器.json`，可选） | 酒馆侧：酒馆助手 → 脚本库 → **导入**此 JSON 文件 | 陪玩功能：代发消息/触发生成/切预设切模型 |
+| **小狸连接器**（`tavern-script/酒馆小狸连接器.json`，推荐） | 酒馆侧：酒馆助手 → 脚本库 → **导入**此 JSON 文件 | 陪玩功能：代发消息/触发生成/切预设切模型；让世界书和角色卡的改动在开着的酒馆页面里当场生效 |
 
-不装连接器也能用全部读写功能；装了连接器才解锁 `play_*` 陪玩工具。
+不装连接器也能用全部读写功能，但酒馆页面开着时，每次改完要刷新页面（见下文「页面缓存」）；装了连接器才解锁 `play_*` 陪玩工具。
 
 ## 工具一览（21 个）
 
@@ -46,7 +46,17 @@ An MCP server that lets coding agents manage **and play** a running SillyTavern 
 
 导入的是一个轻量加载器：真正的连接器本体托管在本仓库 `dist/connector.js`，由 jsDelivr 分发、Supabase 版本指针控制——**导入一次，之后每次更新自动生效**，不用重新导入。想审代码就看 `dist/connector.js`（这就是实际在你酒馆里运行的全部代码）。
 
+酒馆开了多用户账号登录（`enableUserAccounts`）的：`env` 里再加 `"ST_LOGIN_HANDLE": "default-user"`（换成你的用户名），`ST_PASSWORD` 填这个账号的密码；没开 basic auth 就不填 `ST_USER`。
+
 环境变量：`ST_BRIDGE_PORT` 可改陪玩桥端口（默认 6700，只监听 127.0.0.1）。
+
+## 页面缓存（0.3.1 修复）
+
+酒馆页面会把读过的世界书和角色卡留在内存里：生成用的是这份缓存，下次保存还会整本写回文件。所以只改文件的话，页面既看不到新内容，用户一碰那本世界书或那张卡，改动就被悄悄盖掉了。
+
+- **连接器在线**：世界书的读、写、删走页面自己的 `loadWorldInfo` / `saveWorldInfo` / `deleteWorldbook`，缓存和文件一起更新，编辑器开着这本就当场刷新；改完角色卡让页面重读这张卡，正开着的话连编辑面板一起重填。
+- **连接器不在线（或是旧版）**：照旧直接写文件，返回结果里带 `warning`，提醒刷新酒馆页面。
+- 手机等其他设备上开着的酒馆页面连不到连接器，改完请在那边也刷新一下。
 
 ## 陪玩原理
 

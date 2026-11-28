@@ -27,9 +27,10 @@ const hash = run('git rev-parse HEAD');
 console.log('✅ 已推送。最新提交号:', hash);
 
 // 3) 自动切 Supabase 指针 sb_config.tanuki_script_ref
-const envFile = join(root, '..', '.env.supabase');
+// 钥匙在工作区根目录；09 月整理后仓库挪进了 写卡/，两层都找
+const envFile = [join(root, '..', '.env.supabase'), join(root, '..', '..', '.env.supabase')].find(existsSync);
 let svcKey = null;
-if (existsSync(envFile)) {
+if (envFile) {
   const m = readFileSync(envFile, 'utf8').match(/^\s*SUPABASE_SERVICE_KEY\s*=\s*(.+?)\s*$/m);
   if (m) svcKey = m[1];
 }

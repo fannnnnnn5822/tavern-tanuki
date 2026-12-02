@@ -17,7 +17,7 @@ import { Bridge } from './bridge.js';
 const st = new STClient();
 const bridge = new Bridge();
 
-const server = new McpServer({ name: 'tavern-tanuki', version: '0.3.1' });
+const server = new McpServer({ name: 'tavern-tanuki', version: '0.3.2' });
 
 /** Wrap a handler: JSON-stringify results, surface errors as tool errors. */
 function tool(name, description, inputSchema, handler) {

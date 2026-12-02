@@ -1,5 +1,5 @@
 // ============================================================
-// 小狸连接器 v0.3.1
+// 小狸连接器 v0.3.2
 // 让 AI 编程助手（Claude Code 等）通过 tavern-tanuki MCP 服务器
 // 在酒馆里替你跑堂：代发消息、触发回复、切预设、切模型。
 //
@@ -140,7 +140,7 @@
       if (busy) throw new Error('上一条还在生成中');
       busy = true;
       try {
-        await createChatMessages([{ role: 'user', content: text }]);
+        await createChatMessages([{ role: 'user', message: text }]);
         if (!trigger) return { sent: true, message_id: lastId() };
         const wait = waitGeneration(timeoutMs - 2000);
         await triggerSlash('/trigger');
@@ -236,7 +236,7 @@
         toastr.success('已连接 AI 编程助手', '酒馆小狸');
         announced = true;
       }
-      ws.send(JSON.stringify({ type: 'hello', agent: 'tanuki-connector', version: '0.3.1' }));
+      ws.send(JSON.stringify({ type: 'hello', agent: 'tanuki-connector', version: '0.3.2' }));
     };
 
     ws.onmessage = async (ev) => {
